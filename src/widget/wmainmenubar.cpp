@@ -347,6 +347,24 @@ void WMainMenuBar::initialize() {
             ConfigKey(kSkinGroup, QStringLiteral("show_maximized_library")));
     pViewMenu->addAction(pViewMaximizeLibrary);
 
+    QString djPlusAiSidebarTitle = tr("DJ+AI Sidebar");
+    QString djPlusAiSidebarText = tr("Show the sidebar of the djplusai AI DJ");
+    m_pViewDjPlusAiSidebar = new QAction(djPlusAiSidebarTitle, this);
+    m_pViewDjPlusAiSidebar->setCheckable(true);
+    m_pViewDjPlusAiSidebar->setShortcut(
+            QKeySequence(m_pKbdConfig->getValue(
+                    ConfigKey("[KeyboardShortcuts]", "ViewMenu_ShowDjPlusAiSidebar"),
+                    tr("Ctrl+Shift+A", "Menubar|View|DJ+AI Sidebar"))));
+    m_pViewDjPlusAiSidebar->setShortcutContext(Qt::ApplicationShortcut);
+    m_pViewDjPlusAiSidebar->setStatusTip(djPlusAiSidebarText);
+    m_pViewDjPlusAiSidebar->setWhatsThis(
+            buildWhatsThis(djPlusAiSidebarTitle, djPlusAiSidebarText));
+    connect(m_pViewDjPlusAiSidebar,
+            &QAction::triggered,
+            this,
+            &WMainMenuBar::toggleDjPlusAiSidebar);
+    pViewMenu->addAction(m_pViewDjPlusAiSidebar);
+
     pViewMenu->addSeparator();
 
     QString fullScreenTitle = tr("&Full Screen");
@@ -739,6 +757,10 @@ void WMainMenuBar::initialize() {
 void WMainMenuBar::onKeywheelChange(int state) {
     Q_UNUSED(state);
     m_pViewKeywheel->setChecked(false);
+}
+
+void WMainMenuBar::onDjPlusAiSidebarVisibilityChanged(bool visible) {
+    m_pViewDjPlusAiSidebar->setChecked(visible);
 }
 
 void WMainMenuBar::onLibraryScanStarted() {

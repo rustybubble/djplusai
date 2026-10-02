@@ -13,6 +13,7 @@ class ControlObject;
 class DlgDeveloperTools;
 class DlgPreferences;
 class DlgKeywheel;
+class QDockWidget;
 class GuiTick;
 class LaunchImage;
 class VisualsManager;
@@ -110,6 +111,8 @@ class MixxxMainWindow : public QMainWindow {
     void tryParseAndSetDefaultStyleSheet();
 
     bool confirmExit();
+    void initializeDjPlusAiSidebar();
+    void connectDjPlusAiSidebarMenu();
 #ifndef __APPLE__
     void alwaysHideMenuBarDlg();
 #endif
@@ -148,6 +151,7 @@ class MixxxMainWindow : public QMainWindow {
 
     DlgPreferences* m_pPrefDlg;
     parented_ptr<DlgKeywheel> m_pKeywheel;
+    QDockWidget* m_pDjPlusAiDock;
 
 #ifdef __ENGINEPRIME__
     // Library exporter

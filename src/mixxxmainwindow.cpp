@@ -3,8 +3,10 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDebug>
+#include <QDockWidget>
 #include <QFileDialog>
 #include <QOpenGLContext>
+#include <QTimer>
 #include <QUrl>
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
@@ -57,6 +59,7 @@
 #include "waveform/sharedglcontext.h"
 #include "waveform/visualsmanager.h"
 #include "waveform/waveformwidgetfactory.h"
+#include "widget/wdjplusaisidebar.h"
 #include "widget/wglwidget.h"
 #include "widget/wmainmenubar.h"
 
@@ -86,6 +89,10 @@ inline bool supportsGlobalMenu() {
 
 const ConfigKey kHideMenuBarConfigKey = ConfigKey("[Config]", "hide_menubar");
 const ConfigKey kMenuBarHintConfigKey = ConfigKey("[Config]", "show_menubar_hint");
+
+const ConfigKey kDjPlusAiSidebarVisibleConfigKey = ConfigKey("[DJPlusAI]", "sidebar_visible");
+const ConfigKey kDjPlusAiSidebarWidthConfigKey = ConfigKey("[DJPlusAI]", "sidebar_width");
+constexpr int kDjPlusAiSidebarDefaultWidth = 320;
 } // namespace
 
 MixxxMainWindow::MixxxMainWindow(std::shared_ptr<mixxx::CoreServices> pCoreServices)
@@ -106,6 +113,7 @@ MixxxMainWindow::MixxxMainWindow(std::shared_ptr<mixxx::CoreServices> pCoreServi
           m_inRebootMixxxView(false),
           m_pDeveloperToolsDlg(nullptr),
           m_pPrefDlg(nullptr),
+          m_pDjPlusAiDock(nullptr),
           m_toolTipsCfg(mixxx::preferences::Tooltips::On) {
     DEBUG_ASSERT(pCoreServices);
     // These depend on the settings
@@ -385,6 +393,8 @@ void MixxxMainWindow::initialize() {
     // corrupted. See bug 521509 -- bkgood ?? -- vrince
     setCentralWidget(m_pCentralWidget);
 
+    initializeDjPlusAiSidebar();
+
 #ifndef __APPLE__
     // Ask for permission to auto-hide the menu bar if applicable.
 #ifdef __LINUX__
@@ -463,6 +473,18 @@ MixxxMainWindow::~MixxxMainWindow() {
     }
     m_pCoreServices->getSettings()->set(ConfigKey("[MainWindow]", "geometry"),
             QString(saveGeometry().toBase64()));
+
+    if (m_pDjPlusAiDock) {
+        m_pCoreServices->getSettings()->setValue(
+                kDjPlusAiSidebarVisibleConfigKey, !m_pDjPlusAiDock->isHidden());
+        // A dock that was hidden since startup has never been laid out and
+        // reports a bogus width, keep the previously stored one then.
+        if (!m_pDjPlusAiDock->isFloating() &&
+                m_pDjPlusAiDock->width() >= m_pDjPlusAiDock->minimumSizeHint().width()) {
+            m_pCoreServices->getSettings()->setValue(
+                    kDjPlusAiSidebarWidthConfigKey, m_pDjPlusAiDock->width());
+        }
+    }
     m_pCoreServices->getSettings()->set(ConfigKey("[MainWindow]", "state"),
             QString(saveState().toBase64()));
 
@@ -965,6 +987,47 @@ void MixxxMainWindow::connectMenuBar() {
             &mixxx::LibraryExporter::slotRequestExport,
             Qt::UniqueConnection);
 #endif
+
+    connectDjPlusAiSidebarMenu();
+}
+
+void MixxxMainWindow::initializeDjPlusAiSidebar() {
+    UserSettingsPointer pConfig = m_pCoreServices->getSettings();
+    const int width = pConfig->getValue(
+            kDjPlusAiSidebarWidthConfigKey, kDjPlusAiSidebarDefaultWidth);
+    m_pDjPlusAiDock = WDjPlusAiSidebar::createDockWidget(this, width);
+    addDockWidget(Qt::RightDockWidgetArea, m_pDjPlusAiDock);
+    const bool visible = pConfig->getValue(kDjPlusAiSidebarVisibleConfigKey, true);
+    m_pDjPlusAiDock->setVisible(visible);
+    // Only updated by show/hide events, so sync it with the initial state.
+    m_pDjPlusAiDock->toggleViewAction()->setChecked(visible);
+    connectDjPlusAiSidebarMenu();
+    // The dock geometry restored from [MainWindow],state is applied while the
+    // window is laid out. Apply our own width afterwards so it wins.
+    QTimer::singleShot(0, this, [this, width]() {
+        if (m_pDjPlusAiDock && !m_pDjPlusAiDock->isHidden() && !m_pDjPlusAiDock->isFloating()) {
+            resizeDocks({m_pDjPlusAiDock}, {width}, Qt::Horizontal);
+        }
+    });
+}
+
+void MixxxMainWindow::connectDjPlusAiSidebarMenu() {
+    // Called again when the menu bar is recreated, connections must be unique.
+    if (!m_pDjPlusAiDock || !m_pMenuBar) {
+        return;
+    }
+    connect(m_pMenuBar,
+            &WMainMenuBar::toggleDjPlusAiSidebar,
+            m_pDjPlusAiDock,
+            &QDockWidget::setVisible,
+            Qt::UniqueConnection);
+    // Keeps the menu item in sync when the dock's close button is used.
+    connect(m_pDjPlusAiDock->toggleViewAction(),
+            &QAction::toggled,
+            m_pMenuBar,
+            &WMainMenuBar::onDjPlusAiSidebarVisibilityChanged,
+            Qt::UniqueConnection);
+    m_pMenuBar->onDjPlusAiSidebarVisibilityChanged(!m_pDjPlusAiDock->isHidden());
 }
 
 /// Enable/disable listening to Alt key press for toggling the menubar.

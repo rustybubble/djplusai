@@ -54,6 +54,7 @@ class WMainMenuBar : public QMenuBar {
     void onVinylControlDeckEnabledStateChange(int deck, bool enabled);
     void onNumberOfDecksChanged(int decks);
     void onKeywheelChange(int state);
+    void onDjPlusAiSidebarVisibilityChanged(bool visible);
 #ifndef __APPLE__
     void slotToggleMenuBar();
 #endif
@@ -70,6 +71,7 @@ class WMainMenuBar : public QMenuBar {
     void menubarAutoHideChanged(bool autohide);
     void showAbout();
     void showKeywheel(bool visible);
+    void toggleDjPlusAiSidebar(bool visible);
     void showPreferences();
     void toggleDeveloperTools(bool toggle);
     void toggleFullScreen(bool toggle);
@@ -109,6 +111,7 @@ class WMainMenuBar : public QMenuBar {
 
     UserSettingsPointer m_pConfig;
     QAction* m_pViewKeywheel;
+    QAction* m_pViewDjPlusAiSidebar;
     ConfigObject<ConfigValueKbd>* m_pKbdConfig;
     QList<QAction*> m_loadToDeckActions;
     QList<QAction*> m_vinylControlEnabledActions;
