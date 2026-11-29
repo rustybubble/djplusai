@@ -67,6 +67,37 @@ def key_compatibility(a: str, b: str) -> float:
     return 0.2
 
 
+def shift_key(key: str, semitones: int) -> str | None:
+    """The Camelot key a track sounds in after a pitch shift (+1 semitone = +7 on the wheel)."""
+    parts = camelot_parts(key)
+    if not parts:
+        return None
+    n, letter = parts
+    return f"{(n - 1 + 7 * int(semitones)) % 12 + 1}{letter}"
+
+
+def key_shift(from_key: str, to_key: str, max_semitones: int = 3) -> tuple[int, str] | None:
+    """The smallest pitch shift that makes ``from_key`` sit on ``to_key``: (semitones, resulting key).
+
+    The same key or its relative major/minor is preferred. A neighbouring key (a fifth away,
+    one note different) wins only when it needs a clearly smaller shift. None when a key is
+    unknown or nothing within ``max_semitones`` fits.
+    """
+    if not camelot_parts(from_key) or not camelot_parts(to_key):
+        return None
+    best: tuple[float, int, str] | None = None
+    for s in range(-max_semitones, max_semitones + 1):
+        shifted = shift_key(from_key, s)
+        compat = key_compatibility(shifted or "", to_key)
+        if compat < 0.9:
+            continue
+        same_number = camelot_parts(shifted or "")[0] == camelot_parts(to_key)[0]  # type: ignore[index]
+        cost = abs(s) + (0.0 if same_number else 1.5)
+        if best is None or cost < best[0]:
+            best = (cost, s, shifted or "")
+    return None if best is None else (best[1], best[2])
+
+
 @dataclass
 class TempoMatch:
     multiplier: float  # apply to the incoming BPM (0.5, 1 or 2)

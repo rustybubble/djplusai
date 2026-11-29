@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable
 from . import music, youtube
 from .backends.base import MixxxError, deck_group
 from .controller import DJ, TrackNotFound
+from .effects import KNOWN as EFFECTS
 from .library import Track
 from .jobs import JobManager, run_plan, validate_plan
 from .lyrics import instrumental_windows
@@ -292,9 +293,13 @@ class DJTools:
 
         @tool(
             "set_tempo",
-            "Change a deck's tempo (absolute bpm or percent from the original), toggle sync to another deck, or keylock.",
+            "Change a deck's tempo (absolute bpm or percent from the original), toggle sync to another deck, or keylock. "
+            "A synced deck leaves the sync group when its tempo is set, unless keep_sync is true: then every synced "
+            "deck follows, which is how you slow down or speed up a mashup or a blend. Mixxx's tempo range is "
+            "widened when needed. With keylock off the pitch moves with the tempo ('slowed', 'sped up', 'nightcore').",
             _obj({"deck": DECK, "bpm": {"type": "number", "minimum": 20, "maximum": 300},
                   "percent": {"type": "number", "minimum": -50, "maximum": 50},
+                  "keep_sync": {"type": "boolean", "description": "Move all synced decks together."},
                   "sync": {"type": "boolean"}, "sync_to": DECK, "keylock": {"type": "boolean"}}, ["deck"]),
         )
         async def set_tempo(a: dict[str, Any]) -> dict[str, Any]:
@@ -307,8 +312,113 @@ class DJTools:
                 await dj.set_sync(deck, bool(a["sync"]), leader=a.get("sync_to"))
                 out["sync"] = bool(a["sync"])
             if "bpm" in a or "percent" in a:
-                out["bpm"] = round(await dj.set_tempo(deck, a.get("bpm"), a.get("percent")), 2)
+                out["bpm"] = round(
+                    await dj.set_tempo(deck, a.get("bpm"), a.get("percent"), bool(a.get("keep_sync", False))), 2
+                )
             return out
+
+        @tool(
+            "set_key",
+            "Pitch-shift a deck without changing its tempo, up to 3 semitones either way. Give semitones, or "
+            "match_deck to move it into the key of the track on another deck (the smallest shift that makes the "
+            "keys the same or relative), or reset=true for the original key.",
+            _obj({"deck": DECK, "semitones": {"type": "number", "minimum": -3, "maximum": 3},
+                  "match_deck": DECK, "reset": {"type": "boolean"}}, ["deck"]),
+        )
+        async def set_key(a: dict[str, Any]) -> dict[str, Any]:
+            return await dj.set_key(a["deck"], a.get("semitones"), a.get("match_deck"), bool(a.get("reset", False)))
+
+        @tool(
+            "set_effect",
+            "Put an effect on a deck or on the whole mix: " + ", ".join(sorted(EFFECTS)) + ". amount is the "
+            "wet/dry mix (0 = off, about 0.3 = subtle, 0.6 = heavy). Omit effect to reuse the one already loaded "
+            "in the unit. Use a different unit (1-4) for each effect you want at the same time.",
+            _obj({"effect": {"type": "string", "enum": sorted(EFFECTS)},
+                  "target": {"description": "Deck number 1-4 or 'master' (default).",
+                             "anyOf": [DECK, {"type": "string", "enum": ["master"]}]},
+                  "amount": {"type": "number", "minimum": 0, "maximum": 1},
+                  "unit": {"type": "integer", "minimum": 1, "maximum": 4},
+                  "fade_s": FADE}),
+        )
+        async def set_effect(a: dict[str, Any]) -> dict[str, Any]:
+            return await dj.set_effect(
+                a.get("effect"), a.get("target", "master"), float(a.get("amount", 0.4)),
+                int(a.get("unit", 1)), float(a.get("fade_s", 0.0)),
+            )
+
+        @tool(
+            "record",
+            "Start or stop recording Mixxx's main output to a file (to keep a mashup or check how a mix came "
+            "out). stop returns the file when the recordings folder is known.",
+            _obj({"action": {"type": "string", "enum": ["start", "stop", "status"]}}, ["action"]),
+        )
+        async def record(a: dict[str, Any]) -> dict[str, Any]:
+            return await dj.record(a["action"])
+
+        @tool(
+            "mashup",
+            "Play one track's vocal over another track: loads both, beat-syncs the vocal to the instrumental, "
+            "shifts the vocal into the instrumental's key and starts them with their bars lined up. Works best "
+            "with an acapella (search the library for 'acapella') over an instrumental or a full track. "
+            "speed_percent slows down (negative) or speeds up the pair together and lets the pitch follow, for "
+            "'slowed' or 'sped up' versions; add reverb for 'slowed + reverb'. By default the vocal starts on its "
+            "first sung bar as the instrumental starts. Returns what was set and any warnings. To move the vocal "
+            "afterwards use transport beatjump on the vocal deck (4 beats = one bar).",
+            _obj({
+                "vocal": {"type": "string", "description": "Library search for the vocal track (omit to use what is on vocal_deck)."},
+                "instrumental": {"type": "string", "description": "Library search for the instrumental (omit to use what is on instrumental_deck)."},
+                "vocal_track_id": {"type": "integer"}, "instrumental_track_id": {"type": "integer"},
+                "vocal_deck": DECK, "instrumental_deck": DECK,
+                "match_key": {"type": "boolean", "description": "Shift the vocal into the instrumental's key (default true)."},
+                "key_shift": {"type": "number", "minimum": -3, "maximum": 3, "description": "Semitones for the vocal; overrides match_key."},
+                "speed_percent": {"type": "number", "minimum": -50, "maximum": 50, "description": "e.g. -15 for slowed, +20 for sped up."},
+                "keylock": {"type": "boolean", "description": "Keep the original pitch when the speed changes (default: off when speed_percent is given)."},
+                "reverb": {"type": "number", "minimum": 0, "maximum": 1, "description": "Reverb on the whole mix, e.g. 0.4."},
+                "vocal_start_s": {"type": "number", "description": "Where in the vocal track to start (default: its first sung bar)."},
+                "instrumental_start_s": {"type": "number", "description": "Where in the instrumental to start (default: the beginning)."},
+                "intro_bars": {"type": "integer", "minimum": 0, "maximum": 64, "description": "Bars of instrumental before the vocal comes in."},
+                "vocal_shift_beats": {"type": "number", "description": "Move the vocal later (+) or earlier (-) by beats."},
+                "vocal_volume": {"type": "number", "minimum": 0, "maximum": 1},
+                "play": {"type": "boolean", "description": "Start playing (default true); false only cues both decks."},
+            }),
+        )
+        async def mashup(a: dict[str, Any]) -> dict[str, Any]:
+            iv, dv = int(a.get("instrumental_deck", 1)), int(a.get("vocal_deck", 2))
+            for deck, query, tid in ((iv, a.get("instrumental"), a.get("instrumental_track_id")),
+                                     (dv, a.get("vocal"), a.get("vocal_track_id"))):
+                if query or tid is not None:
+                    res = await dj.load(deck, query, tid)
+                    if not res.get("ok"):
+                        raise MixxxError(f"could not load deck {deck}: {res.get('message')}")
+            vocal_start = a.get("vocal_start_s")
+            notes: list[str] = []
+            if vocal_start is None:
+                vocal_start = 0.0
+                track = dj.deck_track(dv)
+                prof = await self.rec.profile(track, fetch=False) if track else None
+                if prof and prof.analysis:
+                    vocal_start = prof.analysis.intro_end
+                else:
+                    notes.append("could not listen to the vocal track, so it starts from its beginning")
+            play = bool(a.get("play", True))
+            res = await dj.mashup(
+                iv, dv, bool(a.get("match_key", True)), a.get("key_shift"), a.get("speed_percent"), a.get("keylock"),
+                float(vocal_start), float(a.get("instrumental_start_s", 0.0)), int(a.get("intro_bars", 0)),
+                float(a.get("vocal_shift_beats", 0.0)), a.get("vocal_volume"), play,
+            )
+            res["warnings"] += notes
+            if a.get("reverb"):
+                try:
+                    res["reverb"] = await dj.set_effect("reverb", "master", float(a["reverb"]))
+                except MixxxError as exc:
+                    res["warnings"].append(f"reverb not applied: {exc}")
+            bars = res["vocal"]["enters_after_bars"]
+            if play and bars:
+                job = self.jobs.start(
+                    f"mashup: bring the vocal in after {bars} bars", lambda _job: dj.start_after_bars(iv, dv, bars)
+                )
+                res["job_id"] = job.id
+            return res
 
         @tool(
             "loop",

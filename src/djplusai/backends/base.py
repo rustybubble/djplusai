@@ -124,6 +124,7 @@ class DeckState:
             "file_bpm": round(self.v("file_bpm"), 2),
             "sync": self.v("sync_enabled") > 0.5,
             "keylock": self.v("keylock") > 0.5,
+            "key_shift_semitones": round(self.v("pitch_adjust"), 2),
             "volume": round(self.v("volume"), 3),
             "pregain": round(self.v("pregain", 1.0), 3),
             "eq_low_mid_high": [round(x, 3) for x in self.eq],

@@ -83,6 +83,31 @@ missing track, it says so and offers to find it on YouTube, or gives links to bu
 (Bandcamp, Beatport, Apple Music, Amazon, Spotify). Lyrics are fetched automatically when a
 track loads.
 
+## Mashups
+
+> "Put the Heroes vocal over Levels, slowed with reverb."
+
+The `mashup` tool plays one track's vocal over another track:
+
+1. It loads both tracks and beat-syncs the vocal to the instrumental.
+2. It shifts the vocal into the instrumental's key (the smallest shift that makes the keys the same
+   or relative, at most 3 semitones).
+3. It cues both decks to bar starts, the vocal on its first sung bar, and starts them together.
+   `intro_bars` lets the instrumental play first.
+4. `speed_percent` slows down or speeds up both decks together. Key lock is then off, so the pitch
+   follows the speed, as in "slowed" and "sped up" versions. `reverb` adds reverb to the whole mix.
+
+Use an acapella for the vocal: a full track brings its own drums and bass. Mixxx's beat grid knows
+beats but not bars, so the vocal can land a bar or a beat off; `transport` `beatjump` on the vocal
+deck moves it (4 beats = one bar).
+
+Effects are loaded by their position in Mixxx's effect list, read from `effects.xml` in the Mixxx
+settings folder, and checked by the number of parameters the effect reports. If an effect cannot be
+confirmed, load it into the effect unit once by hand and call `set_effect` without a name.
+
+After updating djplusai, run `djplusai install-mapping` again and restart Mixxx, so the status
+includes each deck's key shift.
+
 ## Adding songs from YouTube
 
 The same chat can pull a song from YouTube into your library:
@@ -206,7 +231,11 @@ djplusai call set_volume '{"target": "master", "change": 0.1}'
 | `search_library`, `load_track`, `suggest_next_tracks` | Fuzzy library search, verified loading, harmonic and tempo-aware suggestions |
 | `transport` | Play, pause, seek, beatjump, jump to a lyric, hotcues |
 | `set_volume`, `set_eq`, `set_filter`, `crossfader` | Mixer, with fades and relative changes ("a bit louder") |
-| `set_tempo` | BPM or percent change, sync to another deck, keylock |
+| `set_tempo` | BPM or percent change, sync to another deck, keylock; `keep_sync` moves all synced decks together |
+| `set_key` | Pitch-shift a deck by up to 3 semitones, or into the key of another deck |
+| `set_effect` | Reverb, echo and other Mixxx effects on a deck or the whole mix |
+| `mashup` | One track's vocal over another: beat-synced, key-matched, bars lined up; optional slowed or sped-up speed and reverb |
+| `record` | Start or stop recording Mixxx's main output |
 | `loop` | Loop now, at a time, or **at a lyric**; release |
 | `find_lyric` | Every time a word or phrase is sung, with timestamps |
 | `recommend_transition`, `transition` | Crossfade, bass swap, filter sweep, echo out, cut, spinback, brake; beat-aligned, background by default |

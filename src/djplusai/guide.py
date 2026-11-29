@@ -51,6 +51,22 @@ Adding songs from YouTube
 - add_from_youtube returns the file path. When in_mixxx_library is false, Mixxx still has to scan the file:
   relay next_step briefly, and once they have rescanned call reload_library, then load_track.
 
+Mashups, key and speed ("put X's vocal over Y", "slowed + reverb", "sped up")
+- "Mash up A and B", "A's vocals over B": use the mashup tool. The vocal should be an acapella when the
+  library has one (search_library "<song> acapella"); say so when it is a full track, because two beats
+  and two basslines will clash. If the acapella is missing, offer to find it with search_youtube.
+- mashup beat-syncs the vocal to the instrumental, shifts the vocal into the instrumental's key and lines
+  the bars up. Read its result: it reports the key shift and warnings (unknown key, decks not in time).
+- "Slowed": speed_percent around -10 to -20. "Sped up" / "nightcore": +15 to +30. The pitch follows the
+  speed unless keylock is true. "Slowed + reverb": add reverb 0.3-0.5.
+- If the vocal lands a bar early or late, move it with transport beatjump on the vocal deck: beats 4 or -4
+  (one bar), or 1 / -1 for a beat. vocal_shift_beats does the same before it starts. Use intro_bars to let
+  the instrumental play first, and instrumental_start_s to start from a drop (see analyze_track).
+- Outside a mashup: set_key shifts one deck's key (match_deck to fit another deck), set_tempo with
+  keep_sync=true moves all synced decks together, and set_effect adds reverb, echo and other effects to a
+  deck or the whole mix. Turn effects off again with set_effect amount 0 and set_key reset=true.
+- record start / stop captures the main output, to keep a mashup or to check how a mix came out.
+
 Transitions (genre-aware; use recommend_transition when unsure)
 - crossfade: general purpose (pop, rock, disco, Latin); 8-16 bars.
 - bass_swap: house/techno/DnB; long blends of 8-32 bars with the bass swapped half-way.

@@ -14,12 +14,16 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import effects
 from ..library import Track
 from .base import Backend, LoadResult, MixxxError
 
 _DECK = re.compile(r"^\[Channel(\d+)\]$")
 _EQ = re.compile(r"^\[EqualizerRack1_\[Channel(\d+)\]_Effect1\]$")
 _QFX = re.compile(r"^\[QuickEffectRack1_\[Channel(\d+)\]\]$")
+_FX_SLOT = re.compile(r"^\[EffectRack1_EffectUnit(\d+)_Effect(\d+)\]$")
+# Parameters each simulated effect reports (Mixxx's own numbers for the ones djplusai checks).
+_FX_PARAMS = {"reverb": 4, "echo": 6, "bessel4lvmixeq": 3, "bessel8lvmixeq": 3}
 
 
 @dataclass
@@ -43,6 +47,7 @@ class _Deck:
     orientation: float = 1.0
     beatloop_size: float = 4.0
     rate_range: float = 0.08
+    pitch_adjust: float = 0.0  # semitones, on top of the speed
     eq: list[float] = field(default_factory=lambda: [1.0, 1.0, 1.0])
     filter: float = 0.5
     hotcues: dict[int, float] = field(default_factory=dict)
@@ -97,6 +102,9 @@ class SimBackend(Backend):
         self._last = 0.0
         self._sync_counter = 0
         self._stopping: dict[int, dict[str, float]] = {}  # deck -> brake/spinback in progress
+        # Mixxx's selector lists effects in the reverse of the effects.xml order.
+        self.visible_effects = list(effects.DEFAULT_VISIBLE)
+        self.recording = False
         self.log: list[tuple[float, str, str, float]] = []  # (time, group, key, value) of every set
 
     # --- lifecycle -----------------------------------------------------
@@ -184,6 +192,8 @@ class SimBackend(Backend):
             "sync_enabled": float(d.sync),
             "quantize": float(d.quantize),
             "keylock": float(d.keylock),
+            "pitch_adjust": d.pitch_adjust,
+            "rateRange": d.rate_range,
             "key": 0.0,
             "pfl": float(d.pfl),
             "orientation": d.orientation,
@@ -251,8 +261,6 @@ class SimBackend(Backend):
                 return d.beatloop_size
             if key == "track_samples":
                 return d.t2s(d.duration)
-            if key == "rateRange":
-                return d.rate_range
             return d.extra.get(key, 0.0)
         d = self._deck_for(group, _EQ)
         if d is not None and key.startswith("parameter"):
@@ -262,7 +270,22 @@ class SimBackend(Backend):
             return d.filter
         if group in ("[Master]", "[Main]") and key in self.master:
             return self.master[key]
+        if group == "[Recording]" and key == "status":
+            return 2.0 if self.recording else 0.0
+        if _FX_SLOT.match(group) and key in ("loaded", "num_parameters"):
+            name = self._effect_in(group)
+            if key == "loaded":
+                return float(name is not None)
+            return float(_FX_PARAMS.get(name or "", 0 if name is None else 2))
         return self.generic.get((group, key), 0.0)
+
+    def _effect_in(self, slot_group: str) -> str | None:
+        """Name of the effect in a slot, by Mixxx's selector order (reverse of effects.xml)."""
+        index = round(self.generic.get((slot_group, "loaded_effect"), 0.0))
+        shown = list(reversed(self.visible_effects))
+        if not 1 <= index <= len(shown):
+            return None
+        return shown[index - 1].removeprefix(effects.PREFIX)
 
     def _set(self, group: str, key: str, v: float, log: bool = True) -> None:
         if log:
@@ -282,6 +305,10 @@ class SimBackend(Backend):
         if group in ("[Master]", "[Main]") and key in self.master:
             self.master[key] = v
             return
+        if group == "[Recording]" and key == "toggle_recording":
+            if v > 0.5:
+                self.recording = not self.recording
+            return
         self.generic[(group, key)] = v
 
     def _set_deck(self, d: _Deck, key: str, v: float) -> None:
@@ -297,9 +324,18 @@ class SimBackend(Backend):
             d.pos = max(0.0, min(1.0, v)) * d.duration
         elif key == "bpm":
             if d.file_bpm and v > 0:
-                d.speed = v / d.file_bpm
+                # Like Mixxx, the tempo slider cannot leave its range.
+                d.speed = max(1.0 - d.rate_range, min(1.0 + d.rate_range, v / d.file_bpm))
+                self._follow(d)
         elif key == "rate":
-            d.speed = 1.0 + v * d.rate_range
+            d.speed = 1.0 + max(-1.0, min(1.0, v)) * d.rate_range
+            self._follow(d)
+        elif key == "rateRange":
+            d.rate_range = max(0.0, min(4.0, v))
+        elif key == "pitch_adjust":
+            d.pitch_adjust = max(-3.0, min(3.0, v))
+        elif key == "reset_key" and on:
+            d.pitch_adjust = 0.0
         elif key == "volume":
             d.volume = max(0.0, min(1.0, v))
         elif key == "pregain":
@@ -351,6 +387,14 @@ class SimBackend(Backend):
             self._hotcue(d, int(m.group(1)), m.group(2))
         else:
             d.extra[key] = v
+
+    def _follow(self, d: _Deck) -> None:
+        """Mixxx links the tempo of every deck with sync on: moving one moves the others."""
+        if not d.sync or not d.track:
+            return
+        for other in self.decks.values():
+            if other.n != d.n and other.sync and other.track:
+                other.speed = self._matched_speed(other, d)
 
     def _loop_start(self, d: _Deck, samples: float) -> None:
         # Mirrors LoopingControl::slotLoopStartPos.
@@ -467,7 +511,7 @@ class SimBackend(Backend):
             return LoadResult(False, deck, track, f"no deck {deck}")
         if d.playing:
             return LoadResult(False, deck, track, f"deck {deck} is playing; pause it or use another deck")
-        d.track, d.pos, d.speed = track, 0.0, 1.0
+        d.track, d.pos, d.speed, d.pitch_adjust = track, 0.0, 1.0, 0.0
         d.loop_enabled, d.loop_start, d.loop_end, d.loop_wraps = False, -1.0, -1.0, 0
         d.hotcues.clear()
         self._publish()
