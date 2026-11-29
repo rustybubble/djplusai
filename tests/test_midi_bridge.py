@@ -98,6 +98,24 @@ async def test_state_push_updates_deck_state(bridge):
     assert d.title == "Jóga"
 
 
+async def test_sysex_split_into_1024_byte_chunks(bridge):
+    # WinMM hands rtmidi SysEx in 1024-byte buffers, so long frames arrive in pieces.
+    be, port = bridge
+    deliver = be._on_midi
+
+    def chunked(event, _data=None):
+        message, delta = event
+        for i in range(0, len(message), 1024):
+            deliver((message[i:i + 1024], delta))
+
+    be._on_midi = chunked
+    try:
+        state = await be.refresh()
+    finally:
+        be._on_midi = deliver
+    assert set(state.decks) == {1, 2, 3, 4}
+
+
 async def test_loop_command_through_script(bridge):
     be, _ = bridge
     res = await be.set_loop("[Channel1]", 1000.0, 3000.0, enable=True)

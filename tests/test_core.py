@@ -158,3 +158,34 @@ def test_mixxx_library_search(mixxx_db):
     assert lib.search("rolex ayo teo")[0][0].id == 2
     assert lib.get(2).key == "12A"
     assert [t.id for t in lib.filter(genre="house")] == [4]
+
+
+def test_mixxx_library_add_file_writes_rows_mixxx_can_load(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    db = tmp_path / "mixxxdb.sqlite"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE track_locations (id INTEGER PRIMARY KEY, location TEXT UNIQUE, filename TEXT, directory TEXT,
+            filesize INTEGER, fs_deleted INTEGER, needs_verification INTEGER);
+        CREATE TABLE library (id INTEGER PRIMARY KEY, artist TEXT, title TEXT, album TEXT, genre TEXT,
+            location INTEGER, duration FLOAT, samplerate INTEGER, bpm FLOAT, key TEXT, key_id INTEGER,
+            mixxx_deleted INTEGER, datetime_added DEFAULT CURRENT_TIMESTAMP, played INTEGER,
+            header_parsed INTEGER DEFAULT 0, filetype TEXT, timesplayed INTEGER, rating INTEGER);
+        """
+    )
+    conn.close()
+    song = tmp_path / "Capital Cities - Safe And Sound.mp3"
+    song.write_bytes(b"\xff\xfb" * 100)
+    lib = MixxxLibrary(db)
+    track = lib.add_file(song, "Capital Cities", "Safe And Sound", 192.0)
+    assert track and track.title == "Safe And Sound" and track.added.endswith("Z")
+    assert lib.add_file(song, "Capital Cities", "Safe And Sound", 192.0).id == track.id  # no duplicate
+    with sqlite3.connect(db) as c:
+        assert c.execute("SELECT filename, filesize, fs_deleted FROM track_locations").fetchall() == [
+            (song.name, 200, 0)
+        ]
+        assert c.execute("SELECT header_parsed, filetype, mixxx_deleted FROM library").fetchall() == [(0, "mp3", 0)]
+    assert len(list((tmp_path / "cache" / "djplusai" / "db-backups").glob("*.sqlite"))) >= 1
+    monkeypatch.setenv("DJPLUSAI_DB_WRITE", "0")
+    assert MixxxLibrary(db).add_file(tmp_path / "other.mp3", "A", "B") is None

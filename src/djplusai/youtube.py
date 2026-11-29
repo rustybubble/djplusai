@@ -24,6 +24,8 @@ from typing import Any, Iterator
 from urllib.parse import parse_qs, urlparse
 
 DOWNLOAD_DIR_ENV = "DJPLUSAI_DOWNLOAD_DIR"
+# Set to 1 on networks with broken IPv6: yt-dlp tries each IPv6 address in turn and can stall.
+FORCE_IPV4_ENV = "DJPLUSAI_FORCE_IPV4"
 DEFAULT_DOWNLOAD_DIR = Path.home() / "dj-library" / "downloads"
 MP3_BITRATE = "320k"
 SOURCE_SUFFIX = ".source"
@@ -116,6 +118,13 @@ class _QuietLogger:
     info = warning = error = debug
 
 
+def _network_opts() -> dict[str, Any]:
+    """yt-dlp options from the environment (``$DJPLUSAI_FORCE_IPV4``)."""
+    if os.environ.get(FORCE_IPV4_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+        return {"source_address": "0.0.0.0"}  # same as yt-dlp --force-ipv4
+    return {}
+
+
 # --------------------------------------------------------------------------- #
 # Public API
 # --------------------------------------------------------------------------- #
@@ -156,6 +165,7 @@ def download_track(
             "noprogress": True,
             "logger": _QuietLogger(),
             "ffmpeg_location": str(Path(ffmpeg).parent),
+            **_network_opts(),
         }
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -205,6 +215,7 @@ def search_tracks(query: str, limit: int = 3) -> list[SearchResult]:
         "skip_download": True,
         "extract_flat": "in_playlist",
         "logger": _QuietLogger(),
+        **_network_opts(),
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:

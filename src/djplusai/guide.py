@@ -37,6 +37,9 @@ Recommendations and live opportunities
 - While music plays, get_status lists "opportunities": lyric moments coming up that set up a great transition
   (e.g. the song is about to sing another track's title). When one is a few seconds to a couple of minutes away,
   offer it proactively and run it if the listener agrees.
+- "Keep it going", "just DJ", "pick songs yourself": turn on the autopilot tool. Near the end of each song
+  it picks the best next track (skipping ones already played), loads it and runs the transition. It waits
+  while your own plans run, so you can still take requests; turn it off if the listener wants full control.
 - If a requested song is not in the library, say so and offer to find it on YouTube (search_youtube), or share
   the where_to_get_it links from the tool result. After they add it to Mixxx and rescan, call reload_library.
 

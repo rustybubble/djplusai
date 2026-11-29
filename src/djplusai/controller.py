@@ -10,6 +10,7 @@ from urllib.parse import quote_plus
 from . import music
 from .backends.base import Backend, MixxxError, deck_group, eq_group, quick_effect_group
 from .library import Library, Track, normalize
+from .loader import identify
 from .lyrics import LyricHit, LyricsProvider, find_phrase, refine_with_whisper
 
 EQ_BANDS = {"low": 1, "mid": 2, "high": 3}
@@ -66,14 +67,23 @@ class DJ:
     def deck_track(self, deck: int) -> Track | None:
         """The library track on ``deck`` - from our own load, or by matching Mixxx's metadata."""
         d = self.deck_state(deck)
-        if d.track is not None and (not d.title or normalize(d.title) == normalize(d.track.title)):
-            return d.track
-        d.track = None  # loaded by hand in Mixxx since we last looked
+        t = d.track
+        same_length = t is None or not t.duration or not d.duration or abs(t.duration - d.duration) < 1.5
+        if t is not None and same_length and (not d.title or normalize(d.title) == normalize(t.title)):
+            return t
+        d.track = None  # loaded by hand in Mixxx, or by another djplusai process, since we last looked
         if d.title:
             for t, _score in self.library.search(f"{d.artist} {d.title}", limit=3, min_score=85):
                 if normalize(t.title) == normalize(d.title):
                     d.track = t
                     return t
+        elif d.duration > 0:
+            # Mixxx versions without track metadata for scripts: match on length and BPM.
+            tracks = self.library.all()
+            row = identify("", "", d.duration, d.v("file_bpm"), tracks)
+            if row is not None:
+                d.track = tracks[row]
+                return d.track
         return None
 
     def other_deck(self, deck: int) -> int:

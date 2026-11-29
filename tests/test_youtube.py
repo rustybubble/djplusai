@@ -264,6 +264,29 @@ def test_search_tracks(monkeypatch):
     assert results[2].label == "Song C"
 
 
+@pytest.mark.parametrize("value, forced", [("1", True), ("true", True), ("0", False), ("", False)])
+def test_force_ipv4_env(monkeypatch, value, forced):
+    seen = {}
+
+    class FakeSearch:
+        def __init__(self, opts):
+            seen["opts"] = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, query, download=True):
+            return {"entries": []}
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeSearch)
+    monkeypatch.setenv("DJPLUSAI_FORCE_IPV4", value)
+    search_tracks("gods plan")
+    assert (seen["opts"].get("source_address") == "0.0.0.0") is forced
+
+
 def test_search_empty_query_skips_network(monkeypatch):
     monkeypatch.setattr(yt_dlp, "YoutubeDL", None)
     assert search_tracks("   ") == []

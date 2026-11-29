@@ -109,6 +109,8 @@ class Runtime:
             self.tools.watcher.start()
 
     async def close(self) -> None:
+        if self.tools.autopilot:
+            await self.tools.autopilot.stop()
         if self.tools.watcher:
             await self.tools.watcher.stop()
         self.tools.jobs.cancel()
@@ -140,13 +142,18 @@ def build_runtime(
             lyrics = InlineLyricsProvider(lrcs, lyrics_dir=lyrics_dir)
     elif backend == "midi":
         from .backends.midi import MidiBackend
-        from .loader import LibrarySearchLoader
+        from .loader import LibraryIndexLoader, LibrarySearchLoader
 
         db = Path(db_path or os.environ.get("DJPLUSAI_MIXXX_DB") or mixxx_settings_dir() / "mixxxdb.sqlite")
         library = MixxxLibrary(db) if db.exists() else Library()
         lyrics = LyricsProvider(lyrics_dir, cache_dir() / "lyrics")
         midi = MidiBackend(port_name=port_name or os.environ.get("DJPLUSAI_MIDI_PORT", "DJPlusAI"))
-        midi.loader = LibrarySearchLoader(midi)
+        # The index loader works with Mixxx in the background; DJPLUSAI_LOADER=search types into
+        # Mixxx's search box instead (needs keyboard automation and focuses the Mixxx window).
+        if os.environ.get("DJPLUSAI_LOADER", "index") == "search":
+            midi.loader = LibrarySearchLoader(midi)
+        else:
+            midi.loader = LibraryIndexLoader(midi, library)
         be = midi
     else:
         raise ValueError("backend must be 'midi' or 'sim'")

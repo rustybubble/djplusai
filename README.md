@@ -110,6 +110,8 @@ Setup:
    or `winget install ffmpeg`. If ffmpeg isn't on `PATH`, set `FFMPEG_PATH`. Without it, the tool
    says how to install it.
 3. In Mixxx, add `~/dj-library/downloads` as a library folder (*Preferences → Library*).
+4. If YouTube searches hang, your network's IPv6 may be broken: yt-dlp tries each IPv6 address in
+   turn before falling back to IPv4. Set `DJPLUSAI_FORCE_IPV4=1` to use IPv4 only.
 
 Mixxx only loads tracks it has scanned. After a download, run *Library → Rescan Library* in Mixxx
 and tell the chat, which calls `reload_library` and loads the track. In the simulator (`--sim`), downloads
@@ -139,10 +141,14 @@ djplusai chat --sim            # talk to the simulated decks (needs an Anthropic
      create a port named `DJPlusAI`.
 3. **Enable the mapping in Mixxx.** Go to *Preferences → Controllers → DJPlusAI*, choose the
    **DJPlusAI Bridge** mapping, and tick **Enabled**.
-4. **Allow track loading.** Stock Mixxx can only load the track selected in its library, so
-   djplusai types a precise search into Mixxx's search box and then verifies what loaded. This
-   needs keyboard automation: `xdotool` on Linux/X11, `osascript` on macOS (grant Accessibility
-   permission), or `pip install "djplusai[keyboard]"` on Windows.
+4. **Track loading needs nothing extra.** Stock Mixxx can only load the track selected in its
+   library. djplusai clears the search, sorts the Tracks view by *Date Added*, and moves the
+   selection to the track's row (computed from Mixxx's database) with controller commands. It then
+   checks what loaded and corrects itself if needed. This works with Mixxx in the background,
+   without keystrokes or focus changes. Your Tracks view stays sorted by Date Added afterwards.
+   The older loader, which types into the search box, is still available with
+   `DJPLUSAI_LOADER=search`. It needs keyboard automation: `xdotool` on Linux/X11, `osascript` on
+   macOS, or `pip install "djplusai[keyboard]"` on Windows.
 5. **Check the setup.** Run `djplusai doctor`.
 
 ### Connect an AI agent
@@ -164,6 +170,27 @@ djplusai chat
 The chat uses `claude-opus-5` by default. Change it with `--model` or `DJPLUSAI_MODEL`. Effort
 defaults to `medium` because DJ requests are latency-sensitive; change it with `--effort` or
 `DJPLUSAI_EFFORT`.
+
+**DJ panel** (same agent and API key as the terminal chat, in a window beside Mixxx):
+```bash
+djplusai panel               # docks to the right edge, stays on top
+djplusai panel --dock left   # or --dock none, --width 460, --no-top
+```
+Stock Mixxx can't host a custom panel, so this is a separate always-on-top window. It shows what
+each deck is playing and the time left, and a chat box. It also shows live transition ideas as
+cards with a countdown and a **Do it** button. **Suggest** asks for ideas from the playing deck,
+and **Stop all** cancels running mix plans. **Autopilot** keeps the set going by itself (see below).
+Suggestions and buttons work without an API key; only the chat needs one.
+
+**Autopilot** picks, loads and mixes the next track on its own:
+```bash
+djplusai autopilot            # or the autopilot tool / the panel's Autopilot button
+```
+About 100 s before the song on air ends, it ranks the library by how well each track follows the
+current one: tempo (including half and double time), Camelot key, genre, and lyric links such as title
+drops and shared words. It skips tracks already played this set and loads the winner on the free
+deck. Then it runs the best transition: lyric moves fire on their moment, the rest about 35 s before
+the end (`--lead`). It stands back while any other mix plan runs, so requests still work alongside it.
 
 **Scripts or other agents** can call any tool directly:
 ```bash

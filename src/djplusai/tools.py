@@ -52,6 +52,7 @@ class DJTools:
         self.jobs = jobs or JobManager()
         self.rec = recommender or Recommender(dj)
         self.watcher = watcher
+        self.autopilot: Any = None  # created on first use of the autopilot tool
         self.tools: dict[str, Tool] = {t.name: t for t in self._build()}
 
     # ----------------------------------------------------------------- calling
@@ -471,6 +472,30 @@ class DJTools:
                 lambda job: run_plan(dj, idea.plan, self.call, job),
             )
             return {"job_id": job.id, "status": "started", "idea": idea.name, "why": idea.why}
+
+        @tool(
+            "autopilot",
+            "Turn the autopilot on or off. While on, it picks the next track that mixes well with the one "
+            "playing (tempo, key, genre, lyric links), skips tracks already played, loads it on the free deck "
+            "and runs the best transition near the end of each song. It waits while other plans run. "
+            "Omit 'on' to read its state.",
+            _obj({"on": {"type": "boolean"},
+                  "lead_s": {"type": "number", "minimum": 8, "maximum": 120,
+                             "description": "Seconds before the end to start untimed transitions (default 35)."}}),
+        )
+        async def autopilot(a: dict[str, Any]) -> dict[str, Any]:
+            from .autopilot import Autopilot
+
+            if self.autopilot is None:
+                self.autopilot = Autopilot(self)
+            ap = self.autopilot
+            if a.get("lead_s") is not None:
+                ap.lead_s = float(a["lead_s"])
+            if a.get("on") is True:
+                ap.start()
+            elif a.get("on") is False:
+                await ap.stop()
+            return {"on": ap.running, "lead_s": ap.lead_s, "played": len(ap.played), "last": ap.last}
 
         @tool(
             "get_lyrics",
