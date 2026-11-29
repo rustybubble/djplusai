@@ -43,6 +43,7 @@ class MidiBackend(Backend):
         self._midi_in: Any = None
         self._midi_out: Any = None
         self._hello: dict[str, Any] | None = None
+        self._sysex: list[int] = []  # partial SysEx frame being reassembled
         self.loader = loader  # set by the controller (needs a library)
 
     # --- lifecycle -----------------------------------------------------
@@ -102,10 +103,36 @@ class MidiBackend(Backend):
     # --- MIDI I/O ------------------------------------------------------
     def _on_midi(self, event: tuple[list[int], float], _data: Any = None) -> None:
         message, _delta = event
-        msg = protocol.decode(message)
+        full = self._reassemble(list(message))
+        if full is None:
+            return
+        msg = protocol.decode(full)
         if msg is None or self._loop is None:
             return
         self._loop.call_soon_threadsafe(self._dispatch, msg)
+
+    def _reassemble(self, message: list[int]) -> list[int] | None:
+        """Join SysEx frames that arrive in pieces.
+
+        On Windows, rtmidi receives SysEx in 1024-byte WinMM buffers, so a long frame (such as
+        the full-state reply) is delivered as several messages: the first starts with F0, the
+        rest are plain data bytes, and the last ends with F7.
+        """
+        if not message:
+            return None
+        if message[0] == 0xF0:
+            if message[-1] == 0xF7:
+                self._sysex = []
+                return message
+            self._sysex = message
+            return None
+        if self._sysex and message[0] < 0x80:
+            self._sysex.extend(message)
+            if message[-1] != 0xF7:
+                return None
+            full, self._sysex = self._sysex, []
+            return full
+        return message
 
     def _dispatch(self, msg: dict[str, Any]) -> None:
         t = msg.get("t")

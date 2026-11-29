@@ -27,7 +27,7 @@ DJPlusAI.DECK_KEYS = [
     "play", "playposition", "duration", "bpm", "file_bpm", "rate", "volume",
     "pregain", "loop_enabled", "loop_start_position", "loop_end_position",
     "beat_distance", "track_loaded", "track_samplerate", "sync_enabled",
-    "quantize", "keylock", "key", "pfl", "orientation",
+    "quantize", "keylock", "key", "pfl", "orientation", "pitch_adjust", "rateRange",
 ];
 
 DJPlusAI.init = function(_id, _debugging) {

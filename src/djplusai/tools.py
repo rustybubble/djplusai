@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import music
+from . import music, youtube
 from .backends.base import MixxxError, deck_group
 from .controller import DJ, TrackNotFound
+from .effects import KNOWN as EFFECTS
+from .library import Track
 from .jobs import JobManager, run_plan, validate_plan
 from .lyrics import instrumental_windows
 from .recommend import OpportunityWatcher, Recommender
@@ -42,11 +46,14 @@ class DJTools:
         jobs: JobManager | None = None,
         recommender: Recommender | None = None,
         watcher: OpportunityWatcher | None = None,
+        download_dir: str | Path | None = None,
     ) -> None:
         self.dj = dj
+        self.download_dir = download_dir
         self.jobs = jobs or JobManager()
         self.rec = recommender or Recommender(dj)
         self.watcher = watcher
+        self.autopilot: Any = None  # created on first use of the autopilot tool
         self.tools: dict[str, Tool] = {t.name: t for t in self._build()}
 
     # ----------------------------------------------------------------- calling
@@ -62,13 +69,26 @@ class DJTools:
                 "not_in_library": exc.query,
                 "where_to_get_it": exc.where_to_get_it(),
             }
-        except (MixxxError, ValueError, KeyError, TimeoutError) as exc:
+        except (MixxxError, youtube.DownloadError, ValueError, KeyError, TimeoutError) as exc:
             return {"error": str(exc)}
         return result if isinstance(result, dict) else {"result": result}
 
     async def call_json(self, name: str, args: dict[str, Any] | None) -> tuple[str, bool]:
         res = await self.call(name, args)
         return json.dumps(res, ensure_ascii=False), "error" in res
+
+    def _library_track_for(self, path: Path, source: dict[str, Any]) -> Track | None:
+        """The loadable library track for a downloaded file, if Mixxx has it (or we can add it)."""
+        lib = self.dj.library
+        track = lib.find_by_location(path)
+        if track is None:
+            self.dj.reload_library()  # Mixxx may have scanned it since we last looked
+            track = lib.find_by_location(path)
+        if track is None:
+            track = lib.add_file(
+                path, source.get("artist") or "", source.get("title") or path.stem, float(source.get("duration") or 0)
+            )
+        return track
 
     # --------------------------------------------------------------- handlers
     def _build(self) -> list[Tool]:
@@ -110,6 +130,65 @@ class DJTools:
         )
         async def load_track(a: dict[str, Any]) -> dict[str, Any]:
             return await dj.load(a["deck"], a.get("query"), a.get("track_id"), bool(a.get("play", False)))
+
+        @tool(
+            "search_youtube",
+            "Search YouTube for a song to add to the library. Returns the top results numbered from 1 (default 3) "
+            "with title, channel, duration and url; show them as a numbered list and pass the chosen url to "
+            "add_from_youtube.",
+            _obj({"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}}, ["query"]),
+        )
+        async def search_youtube(a: dict[str, Any]) -> dict[str, Any]:
+            results = await asyncio.to_thread(youtube.search_tracks, a["query"], int(a.get("limit", 3)))
+            out = []
+            for n, r in enumerate(results, 1):
+                item: dict[str, Any] = {
+                    "n": n,
+                    "title": r.title,
+                    "channel": r.uploader,
+                    "duration": youtube.format_duration(r.duration) if r.duration is not None else None,
+                    "url": r.url,
+                }
+                cached = youtube.find_cached(r.video_id, self.download_dir)
+                if cached:
+                    item["already_downloaded"] = str(cached)
+                out.append(item)
+            return {"query": a["query"], "results": out}
+
+        @tool(
+            "add_from_youtube",
+            "Add a YouTube video's audio to the library as a tagged 320 kbps MP3 (an earlier download of the "
+            "same video is reused). Give deck (and play) to load it straight away once it is in the library.",
+            _obj({"url": {"type": "string"}, "deck": DECK,
+                  "play": {"type": "boolean", "description": "Start playing after loading."}}, ["url"]),
+        )
+        async def add_from_youtube(a: dict[str, Any]) -> dict[str, Any]:
+            if a.get("deck") is not None:
+                dj.check_deck(a["deck"])
+            already = youtube.find_cached(a["url"], self.download_dir) is not None
+            path = await asyncio.to_thread(youtube.download_track, a["url"], self.download_dir)
+            source = youtube.read_source(path) or {}
+            out: dict[str, Any] = {
+                "file": str(path),
+                "artist": source.get("artist"),
+                "title": source.get("title") or path.stem,
+                "duration_s": source.get("duration"),
+                "already_downloaded": already,
+            }
+            track = self._library_track_for(path, source)
+            if track is None:
+                out["in_mixxx_library"] = False
+                out["next_step"] = (
+                    f"Mixxx has not scanned this file yet. Make sure {path.parent} is one of Mixxx's library "
+                    "folders (Preferences > Library), run Library > Rescan Library in Mixxx, then call "
+                    "reload_library and load_track."
+                )
+                return out
+            out["in_mixxx_library"] = True
+            out["track"] = track.brief()
+            if a.get("deck") is not None:
+                out["load"] = await dj.load(a["deck"], track_id=track.id, play=bool(a.get("play", False)))
+            return out
 
         @tool(
             "suggest_next_tracks",
@@ -214,9 +293,13 @@ class DJTools:
 
         @tool(
             "set_tempo",
-            "Change a deck's tempo (absolute bpm or percent from the original), toggle sync to another deck, or keylock.",
+            "Change a deck's tempo (absolute bpm or percent from the original), toggle sync to another deck, or keylock. "
+            "A synced deck leaves the sync group when its tempo is set, unless keep_sync is true: then every synced "
+            "deck follows, which is how you slow down or speed up a mashup or a blend. Mixxx's tempo range is "
+            "widened when needed. With keylock off the pitch moves with the tempo ('slowed', 'sped up', 'nightcore').",
             _obj({"deck": DECK, "bpm": {"type": "number", "minimum": 20, "maximum": 300},
                   "percent": {"type": "number", "minimum": -50, "maximum": 50},
+                  "keep_sync": {"type": "boolean", "description": "Move all synced decks together."},
                   "sync": {"type": "boolean"}, "sync_to": DECK, "keylock": {"type": "boolean"}}, ["deck"]),
         )
         async def set_tempo(a: dict[str, Any]) -> dict[str, Any]:
@@ -229,8 +312,113 @@ class DJTools:
                 await dj.set_sync(deck, bool(a["sync"]), leader=a.get("sync_to"))
                 out["sync"] = bool(a["sync"])
             if "bpm" in a or "percent" in a:
-                out["bpm"] = round(await dj.set_tempo(deck, a.get("bpm"), a.get("percent")), 2)
+                out["bpm"] = round(
+                    await dj.set_tempo(deck, a.get("bpm"), a.get("percent"), bool(a.get("keep_sync", False))), 2
+                )
             return out
+
+        @tool(
+            "set_key",
+            "Pitch-shift a deck without changing its tempo, up to 3 semitones either way. Give semitones, or "
+            "match_deck to move it into the key of the track on another deck (the smallest shift that makes the "
+            "keys the same or relative), or reset=true for the original key.",
+            _obj({"deck": DECK, "semitones": {"type": "number", "minimum": -3, "maximum": 3},
+                  "match_deck": DECK, "reset": {"type": "boolean"}}, ["deck"]),
+        )
+        async def set_key(a: dict[str, Any]) -> dict[str, Any]:
+            return await dj.set_key(a["deck"], a.get("semitones"), a.get("match_deck"), bool(a.get("reset", False)))
+
+        @tool(
+            "set_effect",
+            "Put an effect on a deck or on the whole mix: " + ", ".join(sorted(EFFECTS)) + ". amount is the "
+            "wet/dry mix (0 = off, about 0.3 = subtle, 0.6 = heavy). Omit effect to reuse the one already loaded "
+            "in the unit. Use a different unit (1-4) for each effect you want at the same time.",
+            _obj({"effect": {"type": "string", "enum": sorted(EFFECTS)},
+                  "target": {"description": "Deck number 1-4 or 'master' (default).",
+                             "anyOf": [DECK, {"type": "string", "enum": ["master"]}]},
+                  "amount": {"type": "number", "minimum": 0, "maximum": 1},
+                  "unit": {"type": "integer", "minimum": 1, "maximum": 4},
+                  "fade_s": FADE}),
+        )
+        async def set_effect(a: dict[str, Any]) -> dict[str, Any]:
+            return await dj.set_effect(
+                a.get("effect"), a.get("target", "master"), float(a.get("amount", 0.4)),
+                int(a.get("unit", 1)), float(a.get("fade_s", 0.0)),
+            )
+
+        @tool(
+            "record",
+            "Start or stop recording Mixxx's main output to a file (to keep a mashup or check how a mix came "
+            "out). stop returns the file when the recordings folder is known.",
+            _obj({"action": {"type": "string", "enum": ["start", "stop", "status"]}}, ["action"]),
+        )
+        async def record(a: dict[str, Any]) -> dict[str, Any]:
+            return await dj.record(a["action"])
+
+        @tool(
+            "mashup",
+            "Play one track's vocal over another track: loads both, beat-syncs the vocal to the instrumental, "
+            "shifts the vocal into the instrumental's key and starts them with their bars lined up. Works best "
+            "with an acapella (search the library for 'acapella') over an instrumental or a full track. "
+            "speed_percent slows down (negative) or speeds up the pair together and lets the pitch follow, for "
+            "'slowed' or 'sped up' versions; add reverb for 'slowed + reverb'. By default the vocal starts on its "
+            "first sung bar as the instrumental starts. Returns what was set and any warnings. To move the vocal "
+            "afterwards use transport beatjump on the vocal deck (4 beats = one bar).",
+            _obj({
+                "vocal": {"type": "string", "description": "Library search for the vocal track (omit to use what is on vocal_deck)."},
+                "instrumental": {"type": "string", "description": "Library search for the instrumental (omit to use what is on instrumental_deck)."},
+                "vocal_track_id": {"type": "integer"}, "instrumental_track_id": {"type": "integer"},
+                "vocal_deck": DECK, "instrumental_deck": DECK,
+                "match_key": {"type": "boolean", "description": "Shift the vocal into the instrumental's key (default true)."},
+                "key_shift": {"type": "number", "minimum": -3, "maximum": 3, "description": "Semitones for the vocal; overrides match_key."},
+                "speed_percent": {"type": "number", "minimum": -50, "maximum": 50, "description": "e.g. -15 for slowed, +20 for sped up."},
+                "keylock": {"type": "boolean", "description": "Keep the original pitch when the speed changes (default: off when speed_percent is given)."},
+                "reverb": {"type": "number", "minimum": 0, "maximum": 1, "description": "Reverb on the whole mix, e.g. 0.4."},
+                "vocal_start_s": {"type": "number", "description": "Where in the vocal track to start (default: its first sung bar)."},
+                "instrumental_start_s": {"type": "number", "description": "Where in the instrumental to start (default: the beginning)."},
+                "intro_bars": {"type": "integer", "minimum": 0, "maximum": 64, "description": "Bars of instrumental before the vocal comes in."},
+                "vocal_shift_beats": {"type": "number", "description": "Move the vocal later (+) or earlier (-) by beats."},
+                "vocal_volume": {"type": "number", "minimum": 0, "maximum": 1},
+                "play": {"type": "boolean", "description": "Start playing (default true); false only cues both decks."},
+            }),
+        )
+        async def mashup(a: dict[str, Any]) -> dict[str, Any]:
+            iv, dv = int(a.get("instrumental_deck", 1)), int(a.get("vocal_deck", 2))
+            for deck, query, tid in ((iv, a.get("instrumental"), a.get("instrumental_track_id")),
+                                     (dv, a.get("vocal"), a.get("vocal_track_id"))):
+                if query or tid is not None:
+                    res = await dj.load(deck, query, tid)
+                    if not res.get("ok"):
+                        raise MixxxError(f"could not load deck {deck}: {res.get('message')}")
+            vocal_start = a.get("vocal_start_s")
+            notes: list[str] = []
+            if vocal_start is None:
+                vocal_start = 0.0
+                track = dj.deck_track(dv)
+                prof = await self.rec.profile(track, fetch=False) if track else None
+                if prof and prof.analysis:
+                    vocal_start = prof.analysis.intro_end
+                else:
+                    notes.append("could not listen to the vocal track, so it starts from its beginning")
+            play = bool(a.get("play", True))
+            res = await dj.mashup(
+                iv, dv, bool(a.get("match_key", True)), a.get("key_shift"), a.get("speed_percent"), a.get("keylock"),
+                float(vocal_start), float(a.get("instrumental_start_s", 0.0)), int(a.get("intro_bars", 0)),
+                float(a.get("vocal_shift_beats", 0.0)), a.get("vocal_volume"), play,
+            )
+            res["warnings"] += notes
+            if a.get("reverb"):
+                try:
+                    res["reverb"] = await dj.set_effect("reverb", "master", float(a["reverb"]))
+                except MixxxError as exc:
+                    res["warnings"].append(f"reverb not applied: {exc}")
+            bars = res["vocal"]["enters_after_bars"]
+            if play and bars:
+                job = self.jobs.start(
+                    f"mashup: bring the vocal in after {bars} bars", lambda _job: dj.start_after_bars(iv, dv, bars)
+                )
+                res["job_id"] = job.id
+            return res
 
         @tool(
             "loop",
@@ -394,6 +582,30 @@ class DJTools:
                 lambda job: run_plan(dj, idea.plan, self.call, job),
             )
             return {"job_id": job.id, "status": "started", "idea": idea.name, "why": idea.why}
+
+        @tool(
+            "autopilot",
+            "Turn the autopilot on or off. While on, it picks the next track that mixes well with the one "
+            "playing (tempo, key, genre, lyric links), skips tracks already played, loads it on the free deck "
+            "and runs the best transition near the end of each song. It waits while other plans run. "
+            "Omit 'on' to read its state.",
+            _obj({"on": {"type": "boolean"},
+                  "lead_s": {"type": "number", "minimum": 8, "maximum": 120,
+                             "description": "Seconds before the end to start untimed transitions (default 35)."}}),
+        )
+        async def autopilot(a: dict[str, Any]) -> dict[str, Any]:
+            from .autopilot import Autopilot
+
+            if self.autopilot is None:
+                self.autopilot = Autopilot(self)
+            ap = self.autopilot
+            if a.get("lead_s") is not None:
+                ap.lead_s = float(a["lead_s"])
+            if a.get("on") is True:
+                ap.start()
+            elif a.get("on") is False:
+                await ap.stop()
+            return {"on": ap.running, "lead_s": ap.lead_s, "played": len(ap.played), "last": ap.last}
 
         @tool(
             "get_lyrics",

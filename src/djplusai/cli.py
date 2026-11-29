@@ -1,4 +1,4 @@
-"""Command line: `djplusai chat | mcp | demo | call | install-mapping | doctor`."""
+"""Command line: `djplusai chat | panel | mcp | demo | call | install-mapping | doctor`."""
 
 from __future__ import annotations
 
@@ -62,6 +62,22 @@ async def _chat(a: argparse.Namespace) -> int:
                 print(f"  (request failed: {type(exc).__name__}: {exc})")
                 continue
             print(f"dj> {reply}")
+    finally:
+        await rt.close()
+
+
+async def _autopilot(a: argparse.Namespace) -> int:
+    from .runtime import build_runtime
+
+    rt = build_runtime(**_runtime_kwargs(a))
+    await rt.start()
+    try:
+        await rt.tools.call("autopilot", {"on": True, "lead_s": a.lead})
+        rt.tools.autopilot.listeners.append(lambda text: print(f"autopilot> {text}", flush=True))
+        print("Autopilot on: it picks and mixes the next track near the end of each song. Ctrl-C to stop.", flush=True)
+        while rt.tools.autopilot.running:
+            await asyncio.sleep(1)
+        return 1
     finally:
         await rt.close()
 
@@ -146,7 +162,10 @@ def _doctor(a: argparse.Namespace) -> int:
     except Exception as exc:
         check("python-rtmidi", False, f"{exc} (pip install 'djplusai[midi]')")
     typist = Typist().available()
-    check("keyboard automation for track loading", typist is not None, typist or "install xdotool or pip install 'djplusai[keyboard]'")
+    if typist is None:
+        print("[--] keyboard automation not installed (only needed with DJPLUSAI_LOADER=search)")
+    else:
+        check("keyboard automation (DJPLUSAI_LOADER=search)", True, typist)
     for mod, extra in (("mcp", "mcp"), ("anthropic", "agent")):
         try:
             __import__(mod)
@@ -190,6 +209,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", help="Claude model id (default: claude-opus-5 or $DJPLUSAI_MODEL)")
     p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
 
+    p = sub.add_parser("panel", help="open an always-on-top DJ panel beside Mixxx: chat, live suggestions, deck status")
+    _runtime_args(p)
+    p.add_argument("--model", help="Claude model id (default: claude-opus-5 or $DJPLUSAI_MODEL)")
+    p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
+    p.add_argument("--dock", choices=["right", "left", "none"], default="right", help="screen edge to dock to")
+    p.add_argument("--width", type=int, default=400)
+    p.add_argument("--no-top", action="store_true", help="don't keep the panel above other windows")
+
+    p = sub.add_parser("autopilot", help="keep the set going: auto-pick, load and mix the next track")
+    _runtime_args(p)
+    p.add_argument("--lead", type=float, default=35.0, help="seconds before the end to start a transition")
+
     p = sub.add_parser("mcp", help="run the MCP server on stdio (for Claude Desktop, Claude Code, Cursor...)")
     _runtime_args(p)
 
@@ -216,6 +247,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     if a.cmd == "chat":
         return asyncio.run(_chat(a))
+    if a.cmd == "panel":
+        from .panel import run_panel
+
+        return run_panel(_runtime_kwargs(a), a.model, a.effort, dock=a.dock, width=a.width, topmost=not a.no_top)
+    if a.cmd == "autopilot":
+        try:
+            return asyncio.run(_autopilot(a))
+        except KeyboardInterrupt:
+            return 0
     if a.cmd == "mcp":
         from .mcp_server import serve_stdio
 

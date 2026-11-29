@@ -78,10 +78,69 @@ Title drop into Money On The Line"*, and it runs if you say "do it".
 The techniques and research sources are in
 [docs/transition-techniques.md](docs/transition-techniques.md).
 
-**Songs you don't have:** djplusai only plays music in your Mixxx library. If you ask for a
-missing track, it says so and gives links to buy or stream it (Bandcamp, Beatport, Apple Music,
-Amazon, Spotify). After you add the file to Mixxx and rescan, `reload_library` picks it up.
-Lyrics are fetched automatically when a track loads.
+**Songs you don't have:** djplusai plays music from your Mixxx library. If you ask for a
+missing track, it says so and offers to find it on YouTube, or gives links to buy or stream it
+(Bandcamp, Beatport, Apple Music, Amazon, Spotify). Lyrics are fetched automatically when a
+track loads.
+
+## Mashups
+
+> "Put the Heroes vocal over Levels, slowed with reverb."
+
+The `mashup` tool plays one track's vocal over another track:
+
+1. It loads both tracks and beat-syncs the vocal to the instrumental.
+2. It shifts the vocal into the instrumental's key (the smallest shift that makes the keys the same
+   or relative, at most 3 semitones).
+3. It cues both decks to bar starts, the vocal on its first sung bar, and starts them together.
+   `intro_bars` lets the instrumental play first.
+4. `speed_percent` slows down or speeds up both decks together. Key lock is then off, so the pitch
+   follows the speed, as in "slowed" and "sped up" versions. `reverb` adds reverb to the whole mix.
+
+Use an acapella for the vocal: a full track brings its own drums and bass. Mixxx's beat grid knows
+beats but not bars, so the vocal can land a bar or a beat off; `transport` `beatjump` on the vocal
+deck moves it (4 beats = one bar).
+
+Effects are loaded by their position in Mixxx's effect list, read from `effects.xml` in the Mixxx
+settings folder, and checked by the number of parameters the effect reports. If an effect cannot be
+confirmed, load it into the effect unit once by hand and call `set_effect` without a name.
+
+After updating djplusai, run `djplusai install-mapping` again and restart Mixxx, so the status
+includes each deck's key shift.
+
+## Adding songs from YouTube
+
+The same chat can pull a song from YouTube into your library:
+
+```
+you> !search gods plan
+dj>  1. God's Plan - Drake (3:19)
+     2. ...
+     3. ...
+you> 1
+dj>  Added Drake - God's Plan: ~/dj-library/downloads/Drake - God's Plan.mp3
+you> !add https://youtube.com/watch?v=...
+you> find gods plan on youtube and put it on deck 2
+```
+
+`add_from_youtube` saves the best audio stream as a **320 kbps MP3** tagged with title,
+artist and duration, in `~/dj-library/downloads/` (change it with `DJPLUSAI_DOWNLOAD_DIR`).
+Next to each MP3 is a `.source` file with the original URL and video id, so asking for the same
+video again, in any URL form, reuses the file instead of downloading it again.
+
+Setup:
+
+1. Install the extra: `pip install -e ".[youtube]"` (included in `.[all]`).
+2. Install **ffmpeg**, which also provides ffprobe: `brew install ffmpeg`, `sudo apt install ffmpeg`
+   or `winget install ffmpeg`. If ffmpeg isn't on `PATH`, set `FFMPEG_PATH`. Without it, the tool
+   says how to install it.
+3. In Mixxx, add `~/dj-library/downloads` as a library folder (*Preferences → Library*).
+4. If YouTube searches hang, your network's IPv6 may be broken: yt-dlp tries each IPv6 address in
+   turn before falling back to IPv4. Set `DJPLUSAI_FORCE_IPV4=1` to use IPv4 only.
+
+Mixxx only loads tracks it has scanned. After a download, run *Library → Rescan Library* in Mixxx
+and tell the chat, which calls `reload_library` and loads the track. In the simulator (`--sim`), downloads
+are added to the library straight away.
 
 ## Try it without Mixxx
 
@@ -107,10 +166,14 @@ djplusai chat --sim            # talk to the simulated decks (needs an Anthropic
      create a port named `DJPlusAI`.
 3. **Enable the mapping in Mixxx.** Go to *Preferences → Controllers → DJPlusAI*, choose the
    **DJPlusAI Bridge** mapping, and tick **Enabled**.
-4. **Allow track loading.** Stock Mixxx can only load the track selected in its library, so
-   djplusai types a precise search into Mixxx's search box and then verifies what loaded. This
-   needs keyboard automation: `xdotool` on Linux/X11, `osascript` on macOS (grant Accessibility
-   permission), or `pip install "djplusai[keyboard]"` on Windows.
+4. **Track loading needs nothing extra.** Stock Mixxx can only load the track selected in its
+   library. djplusai clears the search, sorts the Tracks view by *Date Added*, and moves the
+   selection to the track's row (computed from Mixxx's database) with controller commands. It then
+   checks what loaded and corrects itself if needed. This works with Mixxx in the background,
+   without keystrokes or focus changes. Your Tracks view stays sorted by Date Added afterwards.
+   The older loader, which types into the search box, is still available with
+   `DJPLUSAI_LOADER=search`. It needs keyboard automation: `xdotool` on Linux/X11, `osascript` on
+   macOS, or `pip install "djplusai[keyboard]"` on Windows.
 5. **Check the setup.** Run `djplusai doctor`.
 
 ### Connect an AI agent
@@ -133,6 +196,27 @@ The chat uses `claude-opus-5` by default. Change it with `--model` or `DJPLUSAI_
 defaults to `medium` because DJ requests are latency-sensitive; change it with `--effort` or
 `DJPLUSAI_EFFORT`.
 
+**DJ panel** (same agent and API key as the terminal chat, in a window beside Mixxx):
+```bash
+djplusai panel               # docks to the right edge, stays on top
+djplusai panel --dock left   # or --dock none, --width 460, --no-top
+```
+Stock Mixxx can't host a custom panel, so this is a separate always-on-top window. It shows what
+each deck is playing and the time left, and a chat box. It also shows live transition ideas as
+cards with a countdown and a **Do it** button. **Suggest** asks for ideas from the playing deck,
+and **Stop all** cancels running mix plans. **Autopilot** keeps the set going by itself (see below).
+Suggestions and buttons work without an API key; only the chat needs one.
+
+**Autopilot** picks, loads and mixes the next track on its own:
+```bash
+djplusai autopilot            # or the autopilot tool / the panel's Autopilot button
+```
+About 100 s before the song on air ends, it ranks the library by how well each track follows the
+current one: tempo (including half and double time), Camelot key, genre, and lyric links such as title
+drops and shared words. It skips tracks already played this set and loads the winner on the free
+deck. Then it runs the best transition: lyric moves fire on their moment, the rest about 35 s before
+the end (`--lead`). It stands back while any other mix plan runs, so requests still work alongside it.
+
 **Scripts or other agents** can call any tool directly:
 ```bash
 djplusai call search_library '{"query": "life is good"}'
@@ -147,7 +231,11 @@ djplusai call set_volume '{"target": "master", "change": 0.1}'
 | `search_library`, `load_track`, `suggest_next_tracks` | Fuzzy library search, verified loading, harmonic and tempo-aware suggestions |
 | `transport` | Play, pause, seek, beatjump, jump to a lyric, hotcues |
 | `set_volume`, `set_eq`, `set_filter`, `crossfader` | Mixer, with fades and relative changes ("a bit louder") |
-| `set_tempo` | BPM or percent change, sync to another deck, keylock |
+| `set_tempo` | BPM or percent change, sync to another deck, keylock; `keep_sync` moves all synced decks together |
+| `set_key` | Pitch-shift a deck by up to 3 semitones, or into the key of another deck |
+| `set_effect` | Reverb, echo and other Mixxx effects on a deck or the whole mix |
+| `mashup` | One track's vocal over another: beat-synced, key-matched, bars lined up; optional slowed or sped-up speed and reverb |
+| `record` | Start or stop recording Mixxx's main output |
 | `loop` | Loop now, at a time, or **at a lyric**; release |
 | `find_lyric` | Every time a word or phrase is sung, with timestamps |
 | `recommend_transition`, `transition` | Crossfade, bass swap, filter sweep, echo out, cut, spinback, brake; beat-aligned, background by default |
@@ -155,6 +243,7 @@ djplusai call set_volume '{"target": "master", "change": 0.1}'
 | `recommend_transitions`, `run_idea` | Ranked transition ideas from the songs themselves (wordplay, harmonic, energy, tempo, structure), then carry one out |
 | `get_opportunities` | Lyric moments coming up that set up a great transition right now |
 | `get_lyrics`, `analyze_track` | Lyrics with timestamps and vocal-free windows; audio energy, intro, outro, drops |
+| `search_youtube`, `add_from_youtube` | Find a song on YouTube and add it as a tagged 320 kbps MP3, optionally loading it on a deck |
 | `reload_library` | Pick up music added to Mixxx since startup |
 | `raw_control` | Escape hatch to any [Mixxx control](https://manual.mixxx.org/latest/en/chapters/appendix/mixxx_controls) |
 
@@ -193,7 +282,8 @@ for word-level timing.
   step uses keyboard automation. Mixxx is briefly brought to the front, and the search does not
   work on pure Wayland sessions without an X11 or Xwayland window. If typing is unavailable,
   djplusai reports which track to load by hand.
-- **Only tracks in your Mixxx library.** djplusai does not download music.
+- **New downloads need a Mixxx rescan.** Mixxx has no control for adding or rescanning files,
+  so after `add_from_youtube` you run *Library → Rescan Library* once before the track can load.
 - **Lyrics can't tell who is singing.** In "when Drake says…", the lyric search finds the word
   itself, not the performer.
 - **Transitions use each deck's volume fader.** The crossfader is left alone unless you ask.
